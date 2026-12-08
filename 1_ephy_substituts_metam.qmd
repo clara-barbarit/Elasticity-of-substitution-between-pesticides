@@ -1,0 +1,514 @@
+---
+title: "1_ephy_substituts_metam"
+format: html
+---
+
+# Introduction
+
+Source : E-Phy (ANSES) - active substances x cultures
+
+```{r}
+#|label: Set up
+
+rm(list=ls())
+
+library(readr)
+library(dplyr)
+library(tidyverse)
+library(ggplot2)
+library(knitr)
+library(stringr)
+library(purrr)
+library(haven)
+```
+
+```{r}
+#|label: Loading the databases 
+
+f_prod <- read.csv("E-phy/produits_utf8.csv", sep = ";")
+f_usage <- read.csv("E-phy/produits_usages_utf8.csv", sep = ";")
+```
+
+# 1. PRODUCTS : one line per product x active substance 
+
+```{r}
+#|label: Selecting & renaming the variables 
+
+prod_sa <- f_prod |> select(type.produit, numero.AMM, nom.produit, Substances.actives, fonctions, Etat.d.autorisation, Date.de.retrait.du.produit, Date.de.première.autorisation) |>
+  mutate(
+    "type_produit" = type.produit,
+    "numero_amm" = numero.AMM,
+    "nom_produit" = nom.produit, 
+    "sa_string" = Substances.actives,
+    "etat_produit" = Etat.d.autorisation,
+    "date_retrait_prod" = as.Date(Date.de.retrait.du.produit, format = "%d/%m/%Y"),
+    "date_1ere_aut" = as.Date(Date.de.première.autorisation
+  , format = "%d/%m/%Y")) |>
+  select(-type.produit, -numero.AMM, -nom.produit, -Substances.actives, -Etat.d.autorisation, -Date.de.retrait.du.produit, -Date.de.première.autorisation)
+
+#Checking if no missing AMM and if AMM number are unique 
+stopifnot(
+  !anyNA(prod_sa$numero_amm),
+  !anyDuplicated(prod_sa$numero_amm)
+)
+
+#Removing products without active substance (primarly MFSC (=Matières Fertilisantes et Supports de Culture))
+prod_sa <- prod_sa |> filter(sa_string != "")
+
+# ->1095 observations removed
+```
+
+## 1. a. Cutting: Substances are separated by “ \| ”
+
+```{r}
+prod_sa <- prod_sa |>
+  mutate(
+    sa_string = str_replace_all(sa_string, fixed(" | "), "|"),
+    sa_list = strsplit(sa_string, "\\|")) |>
+  unnest_longer(sa_list, indices_to = "sa_rank") |>
+  mutate (element = str_trim(sa_list)) |>
+  filter(element != "") |>
+  select(-sa_string, -sa_list)
+```
+
+## 1. b. Cutting every element : "variant (reference) concentration unit"
+
+```{r}
+#The concentration and unit follow the last “)”.
+#The unit may contain spaces (“Corps viraux/L”)
+
+prod_sa <- prod_sa |> mutate(
+  p_close = str_locate(element, "\\)[^)]*$")[, 1],
+#Position of the last ")"
+  core = str_sub(element, 1, p_close),
+  rest = str_trim(str_sub(element, p_close +1)),
+  conc_str = str_extract(rest, "^\\S+"),
+  unite = str_trim(str_sub(rest, nchar(conc_str) +1)),
+  concentration = as.numeric(conc_str)
+)
+```
+
+## 1. c. Reference name = content of the last () group
+
+This group may itself contain parentheses, for example “diquat (dibromide) (Diquat (dibromide))”.
+
+We therefore traverse the string from right to left, counting the depth to find the “(” that balances the last “)”.
+
+The characters “(” and “)” are ASCII: byte-based functions (such as `substr` and `strrpos`) are safe even in UTF-8.
+
+```{r}
+#Function that allows to find the opening parenthesis corresponding to the last closing parenthesis
+
+find_matching_open <- function(x) {
+  p_close <- nchar(x)
+  depth <- 0L
+
+  for (k in seq.int(p_close, 1L)) {
+    char <- substr(x, k, k)
+    
+    if (char == ")") {
+      depth <- depth + 1L
+    }
+
+    if (char == "(") {
+      depth <- depth - 1L
+    }
+
+    if (depth == 0L) {
+      return(k)}
+  }
+  return(NA_integer_)}
+```
+
+```{r}
+#We then apply this function to every element
+prod_sa <- prod_sa |> mutate(p_open = map_int(core, find_matching_open))
+```
+
+```{r}
+#Extracting the name of the reference and variant
+prod_sa <- prod_sa |> mutate(
+    active_substance = str_trim(str_sub(core, p_open + 1, p_close - 1)),
+    as_variant = str_trim(str_sub(core, 1, p_open - 1))) |> 
+  select(-core, -rest, -conc_str, -p_close, -p_open)
+```
+
+## 1. d. One row per product x substance 
+
+A substance may appear twice in the same product: as a duplicate (e.g., dimethoate in DIMATE BF 400) or as two salts of the same substance.
+
+One row is retained per product × substance (the first occurrence, with its concentration).
+
+```{r}
+prod_sa <- prod_sa |> group_by(numero_amm, active_substance) |> 
+  mutate(n_variants = n()) |> 
+  slice_min(
+    order_by = sa_rank,
+    n = 1,
+    with_ties = FALSE) |> 
+  ungroup()
+```
+
+## 1. e. Saving the database 
+
+```{r}
+prod_sa_file <- tempfile(fileext = ".rds")
+
+saveRDS(prod_sa, prod_sa_file)
+```
+
+# 2. USES
+
+```{r}
+#Selecting & renaming the variables 
+
+usages <- f_usage |> select(numero.AMM, identifiant.usage, date.decision, etat.usage, dose.retenue, dose.retenue.unite, nombre.max.d.application, date.fin.distribution, date.fin.utilisation) |>
+  mutate(
+    "numero_amm" = numero.AMM,
+    "identifiant_usage" = identifiant.usage, 
+    "date_decision" = as.Date(date.decision, format = "%d/%m/%Y"),
+    "etat_usage" = etat.usage,
+    "dose_retenue" = as.numeric(str_replace(dose.retenue, ",", ".")),
+    "dose_unite" = dose.retenue.unite,
+    "nb_max_appl" = as.integer(nombre.max.d.application),
+    "date_fin_distrib" = as.Date(date.fin.distribution, format = "%d/%m/%Y"),
+    "date_fin_util" = as.Date(date.fin.utilisation
+  , format = "%d/%m/%Y")) |>
+  select(-numero.AMM, -identifiant.usage, -date.decision, -etat.usage, -dose.retenue, -dose.retenue.unite, -nombre.max.d.application, -date.fin.distribution, -date.fin.utilisation)
+```
+
+## 2. a. Identifying the uses 
+
+```{r}
+#identifiant_usage = Culture*Traitement*Cible or Culture*Traitement
+
+usages <- usages |> separate(identifiant_usage, into = c("crop", "traitement", "cible"), sep = "\\*", fill = "right", extra = "merge", remove = FALSE) |> 
+  mutate(
+    crop = str_trim(crop),
+    traitement = str_trim(traitement),
+    cible = coalesce(str_trim(cible), ""))
+```
+
+## 2. b. Binary var : authorization
+
+```{r}
+usages <- usages |>
+  mutate(
+    usage_autorise = as.numeric(etat_usage %in% c("Autorisé", "Autorisé (Provisoire)")))
+```
+
+# 3. JOINT: substance × product × use
+
+## 3. a. Diagnosis: Products with intended uses but no active ingredient
+
+```{r}
+produits_sans_sa <- usages |> 
+  distinct(numero_amm) |> 
+  anti_join(prod_sa |> distinct(numero_amm),
+    by = "numero_amm")
+
+#anti_join keeps observations in usages for which the AMM number is not found in prod_sa
+
+n_sans_sa <- nrow(produits_sans_sa)
+
+cat("Products with uses without active substance ",
+  n_sans_sa, "\n"
+)
+
+#2 as expected 
+```
+
+## 3. b. Joint
+
+One row per substance x use x product combination
+
+Reminder: usage = Culture\**Traitement\**Cible or Culture\*Traitement
+
+```{r}
+#cartesian product for every AMM number 
+#every use of a specific product is associated with every of its active substances
+ephy_substance_usage <- usages |> inner_join(prod_sa, by = "numero_amm")
+```
+
+```{r}
+ephy_substance_usage <- ephy_substance_usage |> 
+  select(
+    numero_amm,
+    nom_produit,
+    type_produit,
+    active_substance,
+    as_variant,
+    concentration,
+    unite,
+    crop,
+    traitement,
+    cible,
+    identifiant_usage,
+    etat_usage,
+    usage_autorise,
+    dose_retenue,
+    dose_unite, 
+    date_1ere_aut,
+    date_fin_util,
+    date_decision,
+    date_retrait_prod)
+```
+
+```{r}
+ephy_substance_usage <- ephy_substance_usage |> 
+  arrange(
+    active_substance,
+    crop,
+    numero_amm,
+    identifiant_usage)
+```
+
+```{r}
+saveRDS(ephy_substance_usage, "ephy_substance_usage.rds")
+```
+
+## 3. c. Controls
+
+```{r}
+ephy_substance_usage |> 
+  summarise(
+    n_observations = n(),
+    n_substances = n_distinct(active_substance),
+    n_cultures = n_distinct(crop)
+  )
+
+#E-Phy du 7/12/2026
+#n_observations = 108 762
+#n_substances = 973
+#n_cultures = 135
+
+#vs 22/09/2026 (Elsa)
+#n_observations = 108 456
+#n_substances = 971
+#n_cultures = 135
+
+#-> voir avec Elsa si elle obtient les mêmes valeurs avec la base du 07/12/2026
+```
+
+# 4. Database substance x crop
+
+One row per substance x crop combination ; we then look at the nb of potential uses and products "available" for this specific combination.
+
+## 4. a. Database construction
+
+```{r}
+ephy_substance_crop <- ephy_substance_usage |> 
+  # Identification of distinct products by substance × crop
+  group_by(active_substance, crop, numero_amm) |> 
+  mutate(
+    tag_prod = as.integer(row_number() == 1),
+    prod_autorise = as.integer(any(usage_autorise, na.rm = TRUE)),
+    tag_prod_aut = tag_prod * prod_autorise) |> 
+  ungroup() |> 
+  # Aggregation at the substance-by-crop level
+  group_by(active_substance, crop) |> 
+  summarise(
+    n_usages = n(),
+    n_usages_autorises = sum(usage_autorise, na.rm = TRUE),
+    n_produits = sum(tag_prod),
+    n_produits_autorises = sum(tag_prod_aut),
+    autorise_actuel = as.integer(any(usage_autorise, na.rm = TRUE)),
+    .groups = "drop")
+```
+
+```{r}
+saveRDS(ephy_substance_crop, "ephy_substance_crop.rds")
+```
+
+## 4. b. Controls
+
+```{r}
+# Number of substance x culture combination
+nrow(ephy_substance_crop)
+#8831
+
+# Nombre of substance x culture with at least one use not banned
+sum(ephy_substance_crop$autorise_actuel, na.rm = TRUE)
+#3575
+
+#Elsa found 8803 & 3550 combinations respectively
+
+```
+
+# 5. Metam-Sodium substitutes 
+
+```         
+ Substitute = a substance (other than metam) which
+   (i)  is authorised WITHOUT INTERRUPTION throughout the entire 2015–2020 period,
+        across all products and ALL CROPS: the periods
+        of authorisation for all its uses are combined and must
+        cover 2015–2020 without any gaps;
+   (ii) has at least one authorised use at some point during 2015–2020 on a
+        crop for which metam is authorised (excluding ‘roses’: an atypical use of a         single product, EURAPAM).
+```
+
+```{r}
+debut <- as.Date("2015-01-01")
+fin <- as.Date("2020-12-31")
+tol <- 1 #Gap in days tolerated between two consecutive periods
+```
+
+## 5. a. Authorisation period for each use
+
+-   Start: first authorisation of the product (E-Phy does not provide the start date for withdrawn uses); unknown -\> considered to be historical.
+
+<!-- -->
+
+-   End: authorised use -\> no end date; withdrawn use -\> date on which use ceased, failing that, the date of the decision on the use (= date of withdrawal), failing that, the date of withdrawal of the product.
+
+```{r}
+data <- ephy_substance_usage |> mutate(
+  debut_usage = coalesce(date_1ere_aut, as.Date("1900-01-01")),
+  fin_usage = coalesce(date_fin_util, date_decision, date_retrait_prod, if_else(usage_autorise == 1, as.Date("2099-12-31"), as.Date(NA))))
+```
+
+## 5. b. Identifying crops with metam-sodium
+
+We drop the crop "Rosier".
+
+```{r}
+crops_metam <- data |>
+  filter(active_substance == "Metam") |>
+  distinct(crop) |>
+  filter(crop != "Rosier") |>
+  mutate(crop_metam = 1L)
+
+n_distinct(crops_metam$crop)
+#Number of crops that might receive metam-sodium 
+#13 (as Elsa found)
+```
+
+```{r}
+#Adding this information into the whole dataset
+
+data <- data |> left_join(crops_metam, by = "crop") |>
+  mutate(crop_metam = coalesce(crop_metam, 0L)) |>
+  filter(active_substance != "Metam")
+```
+
+## 5. c. Uses over the 2015-2020 period
+
+When use has been forbidden without any end date, we exclude it
+
+```{r}
+data <- data |>
+  filter(!is.na(fin_usage), debut_usage <= fin, fin_usage >= debut)
+```
+
+## 5. d. Condition (i)
+
+The substance must have been allowed over the entire period
+
+```{r}
+data <- data |>
+  mutate(
+    s = pmax(debut_usage, debut),
+    e = pmin(fin_usage, fin)
+  ) |>
+  arrange(active_substance, s, e) |>
+  group_by(active_substance) |>
+  mutate(
+    maxe = as.Date(cummax(as.numeric(e)), origin = "1970-01-01"),
+    trou = s > lag(maxe) + tol) |>
+  summarise(
+    continu_2015_2020 =
+      first(s) <= debut &
+      !any(trou, na.rm = TRUE) &
+      last(maxe) >= fin,
+    .groups = "drop"
+  ) |>
+  filter(continu_2015_2020) |>
+  select(active_substance) |>
+  inner_join(data, by = "active_substance")
+```
+
+## 5. e. Condition (ii) : at least one use on metam crops
+
+```{r}
+substances_retenues <- data |>
+  group_by(active_substance) |>
+  summarise(
+    sur_crop_metam = any(crop_metam == 1),
+    .groups = "drop"
+  ) |>
+  filter(sur_crop_metam) |>
+  select(active_substance)
+
+data <- data |>
+  inner_join(substances_retenues, by = "active_substance")
+
+#Number of substances retained 
+n_distinct(data$active_substance)
+```
+
+```{r}
+#Database
+ephy_substituts_metam_usage <- data |>
+  filter(crop_metam == 1) |>
+  select(-crop_metam) |>
+  arrange(active_substance, crop, numero_amm, identifiant_usage)
+
+# Controls
+nrow(ephy_substituts_metam_usage)
+n_distinct(ephy_substituts_metam_usage$active_substance)
+n_distinct(ephy_substituts_metam_usage$crop)
+
+saveRDS(
+  ephy_substituts_metam_usage,
+  "ephy_substituts_metam_usage.RDS"
+)
+```
+
+## 5. f. One row per substance x crop
+
+```{r}
+#Database
+ephy_substituts_metam_crop <- ephy_substituts_metam_usage |>
+  group_by(active_substance, crop) |>
+  summarise(
+    n_usages = n(),
+    n_produits = n_distinct(numero_amm),
+    autorise_actuel = as.integer(any(usage_autorise == 1, na.rm = TRUE)),
+    .groups = "drop"
+  )
+
+# Control
+nrow(ephy_substituts_metam_crop)
+
+saveRDS(
+  ephy_substituts_metam_crop,
+  "ephy_substituts_metam_crop.RDS"
+)
+
+#628 vs 704 for Elsa
+```
+
+## 5. g. One row per substance
+
+```{r}
+ephy_substituts_metam <- ephy_substituts_metam_usage |>
+  group_by(active_substance) |>
+  summarise(
+    n_usages = n(),
+    n_produits = n_distinct(numero_amm),
+    n_cultures = n_distinct(crop),
+    autorise_actuel = as.integer(any(usage_autorise == 1, na.rm = TRUE)),
+    .groups = "drop"
+  ) |>
+  arrange(desc(n_cultures), active_substance)
+
+saveRDS(
+  ephy_substituts_metam,
+  "ephy_substituts_metam.RDS"
+)
+
+#Final Controls
+nrow(ephy_substituts_metam)
+n_distinct(ephy_substituts_metam$active_substance)
+#171
+```
