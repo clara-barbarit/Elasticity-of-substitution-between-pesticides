@@ -7,6 +7,28 @@ format: html
 
 Source : E-Phy (ANSES) - active substances x cultures
 
+**Inputs**
+
+-   produits_utf8.csv: one row per product / AMM
+
+-   produits_usages_utf8.csv: one row per product x use
+
+**Outputs**
+
+-   ephy_substance_usage: one row per substance x product x use
+
+-   ephy_substance_crop: one row per substance x culture
+
+-   ephy_substituts_metam_usage: one row per substance x product x use
+
+-   ephy_substituts_metam: one row per substance
+
+**Main variables**
+
+-   active_substance: substance's reference name (in the last parenthesis of "Substances actives" in produits.csv - ex: "glyphosate (sel de diammonium) (Glyphosate) 360.0 g/L" -\> active_substance = "Glyphosate")
+
+-   crop: first part of "identifiant usage" (ex: "Blé\*Trt Part.Aer.\*Rouilles" -\> crop = "Blé")
+
 ```{r}
 #|label: Set up
 
@@ -29,7 +51,7 @@ f_prod <- read.csv("E-phy/produits_utf8.csv", sep = ";")
 f_usage <- read.csv("E-phy/produits_usages_utf8.csv", sep = ";")
 ```
 
-# 1. PRODUCTS : one line per product x active substance 
+# 1. PRODUCTS : one row per product x active substance
 
 ```{r}
 #|label: Selecting & renaming the variables 
@@ -60,14 +82,20 @@ prod_sa <- prod_sa |> filter(sa_string != "")
 
 ## 1. a. Cutting: Substances are separated by “ \| ”
 
+In "Substances actives", several s.a. might be identified. They are separated by "\|".
+
+Ex: bromoxynil octanoate (Bromoxynil) 120.0 g/L \| dicamba acide (Dicamba) 24.0 g/L \| mécoprop ester de butoxyéthanol (Mecoprop) 360.0 g/L
+
+-\> 3 s.a.: Bromoxynil, Dicamba, Mecoprop
+
 ```{r}
 prod_sa <- prod_sa |>
   mutate(
     sa_string = str_replace_all(sa_string, fixed(" | "), "|"),
     sa_list = strsplit(sa_string, "\\|")) |>
+  #It creates one raw per s.a.
   unnest_longer(sa_list, indices_to = "sa_rank") |>
   mutate (element = str_trim(sa_list)) |>
-  filter(element != "") |>
   select(-sa_string, -sa_list)
 ```
 
@@ -75,13 +103,19 @@ prod_sa <- prod_sa |>
 
 ```{r}
 #The concentration and unit follow the last “)”.
-#The unit may contain spaces (“Corps viraux/L”)
+#The unit may contain spaces (ex: “Corps viraux/L”)
 
 prod_sa <- prod_sa |> mutate(
-  p_close = str_locate(element, "\\)[^)]*$")[, 1],
-#Position of the last ")"
+  #Position of the last ")"
+  p_close = map_int(str_locate_all(element, fixed(")")),~ tail(.x[, 1], 1)),
+  #str_sub = String extraction of element from position 1 to p_close
   core = str_sub(element, 1, p_close),
+  #str_trim = removes whitespace from start and end of string; string extraction of element from p_close+1 to the end of element
   rest = str_trim(str_sub(element, p_close +1)),
+  #str_extract() extracts the first complete match from each string - conc_str keeps only the numeric part of rest
+  #^ = begining of a string
+  #\\S = a caracter (must not be a space or a tabulation)
+  #+ = repetition of previous caracter
   conc_str = str_extract(rest, "^\\S+"),
   unite = str_trim(str_sub(rest, nchar(conc_str) +1)),
   concentration = as.numeric(conc_str)
@@ -104,7 +138,7 @@ find_matching_open <- function(x) {
   depth <- 0L
 
   for (k in seq.int(p_close, 1L)) {
-    char <- substr(x, k, k)
+    char <- str_sub(x, k, k)
     
     if (char == ")") {
       depth <- depth + 1L
@@ -126,30 +160,27 @@ prod_sa <- prod_sa |> mutate(p_open = map_int(core, find_matching_open))
 ```
 
 ```{r}
-#Extracting the name of the reference and variant
+#We extract the name of the reference and variant
 prod_sa <- prod_sa |> mutate(
     active_substance = str_trim(str_sub(core, p_open + 1, p_close - 1)),
     as_variant = str_trim(str_sub(core, 1, p_open - 1))) |> 
   select(-core, -rest, -conc_str, -p_close, -p_open)
 ```
 
-## 1. d. One row per product x substance 
+## 1. d. One row per product x substance
 
-A substance may appear twice in the same product: as a duplicate (e.g., dimethoate in DIMATE BF 400) or as two salts of the same substance.
+A substance may appear twice in the same product as a duplicate (e.g., dimethoate in DIMATE BF 400) or as two salts of the same substance.
 
 One row is retained per product × substance (the first occurrence, with its concentration).
 
 ```{r}
 prod_sa <- prod_sa |> group_by(numero_amm, active_substance) |> 
   mutate(n_variants = n()) |> 
-  slice_min(
-    order_by = sa_rank,
-    n = 1,
-    with_ties = FALSE) |> 
+  slice_min(order_by = sa_rank, n = 1, with_ties = FALSE) |> 
   ungroup()
 ```
 
-## 1. e. Saving the database 
+## 1. e. Saving the database
 
 ```{r}
 prod_sa_file <- tempfile(fileext = ".rds")
@@ -161,7 +192,6 @@ saveRDS(prod_sa, prod_sa_file)
 
 ```{r}
 #Selecting & renaming the variables 
-
 usages <- f_usage |> select(numero.AMM, identifiant.usage, date.decision, etat.usage, dose.retenue, dose.retenue.unite, nombre.max.d.application, date.fin.distribution, date.fin.utilisation) |>
   mutate(
     "numero_amm" = numero.AMM,
@@ -177,24 +207,25 @@ usages <- f_usage |> select(numero.AMM, identifiant.usage, date.decision, etat.u
   select(-numero.AMM, -identifiant.usage, -date.decision, -etat.usage, -dose.retenue, -dose.retenue.unite, -nombre.max.d.application, -date.fin.distribution, -date.fin.utilisation)
 ```
 
-## 2. a. Identifying the uses 
+## 2. a. Identifying the uses
 
 ```{r}
-#identifiant_usage = Culture*Traitement*Cible or Culture*Traitement
+#dentifiant_usage = Culture*Traitement*Cible or Culture*Traitement
 
 usages <- usages |> separate(identifiant_usage, into = c("crop", "traitement", "cible"), sep = "\\*", fill = "right", extra = "merge", remove = FALSE) |> 
   mutate(
     crop = str_trim(crop),
     traitement = str_trim(traitement),
     cible = coalesce(str_trim(cible), ""))
+#coalesce() finds the first non-missing value at each position
 ```
 
 ## 2. b. Binary var : authorization
 
 ```{r}
+#unique(usages$etat_usage)
 usages <- usages |>
-  mutate(
-    usage_autorise = as.numeric(etat_usage %in% c("Autorisé", "Autorisé (Provisoire)")))
+  mutate(usage_autorise = as.numeric(etat_usage %in% c("Autorisé", "Autorisé (Provisoire)")))
 ```
 
 # 3. JOINT: substance × product × use
@@ -211,7 +242,7 @@ produits_sans_sa <- usages |>
 
 n_sans_sa <- nrow(produits_sans_sa)
 
-cat("Products with uses without active substance ",
+cat("Products with uses without active substance: ",
   n_sans_sa, "\n"
 )
 
@@ -301,18 +332,28 @@ ephy_substance_crop <- ephy_substance_usage |>
   # Identification of distinct products by substance × crop
   group_by(active_substance, crop, numero_amm) |> 
   mutate(
+    #we want to get one row per combination substance x crop x product
+    #tag_prod = 1 if the combination is not already in the database, 0 otherwise 
+    #sum(tag_prod) is therefore the number of unique combination substance x crop x product
     tag_prod = as.integer(row_number() == 1),
-    prod_autorise = as.integer(any(usage_autorise, na.rm = TRUE)),
+    #prod_autorise = 1 if at least one use is allowed
+    prod_autorise = as.integer(any(usage_autorise == 1, na.rm = TRUE)),
+    #sum(tag_prod_aut) = number of unique combination for which one use is allowed 
     tag_prod_aut = tag_prod * prod_autorise) |> 
   ungroup() |> 
   # Aggregation at the substance-by-crop level
   group_by(active_substance, crop) |> 
   summarise(
+    #nb of product x usage for each crop x substance 
     n_usages = n(),
+    #nb of product x usage allowed 
     n_usages_autorises = sum(usage_autorise, na.rm = TRUE),
+    #nb of product for each crop x substance 
     n_produits = sum(tag_prod),
+    #nb of product for each crop x substance allowed
     n_produits_autorises = sum(tag_prod_aut),
-    autorise_actuel = as.integer(any(usage_autorise, na.rm = TRUE)),
+    #1 if at least one use is allowed 
+    autorise_actuel = as.integer(any(usage_autorise == 1, na.rm = TRUE)),
     .groups = "drop")
 ```
 
@@ -335,7 +376,7 @@ sum(ephy_substance_crop$autorise_actuel, na.rm = TRUE)
 
 ```
 
-# 5. Metam-Sodium substitutes 
+# 5. Metam-Sodium substitutes
 
 ```         
  Substitute = a substance (other than metam) which
@@ -356,15 +397,16 @@ tol <- 1 #Gap in days tolerated between two consecutive periods
 ## 5. a. Authorisation period for each use
 
 -   Start: first authorisation of the product (E-Phy does not provide the start date for withdrawn uses); unknown -\> considered to be historical.
-
-<!-- -->
-
 -   End: authorised use -\> no end date; withdrawn use -\> date on which use ceased, failing that, the date of the decision on the use (= date of withdrawal), failing that, the date of withdrawal of the product.
 
 ```{r}
-data <- ephy_substance_usage |> mutate(
-  debut_usage = coalesce(date_1ere_aut, as.Date("1900-01-01")),
-  fin_usage = coalesce(date_fin_util, date_decision, date_retrait_prod, if_else(usage_autorise == 1, as.Date("2099-12-31"), as.Date(NA))))
+data <- ephy_substance_usage |> mutate(debut_usage = coalesce(date_1ere_aut, as.Date("1900-01-01")),
+  fin_usage = if_else(
+    usage_autorise == 1,
+    as.Date("2099-12-31"),
+    coalesce(date_fin_util, date_decision, date_retrait_prod)
+  ))
+#Reminder: coalesce() finds the first non-missing value at each position
 ```
 
 ## 5. b. Identifying crops with metam-sodium
@@ -384,7 +426,7 @@ n_distinct(crops_metam$crop)
 ```
 
 ```{r}
-#Adding this information into the whole dataset
+#Adding this information into the whole dataset & keeping all the observations that do not correspond to the active_substance "Metam".
 
 data <- data |> left_join(crops_metam, by = "crop") |>
   mutate(crop_metam = coalesce(crop_metam, 0L)) |>
@@ -393,7 +435,9 @@ data <- data |> left_join(crops_metam, by = "crop") |>
 
 ## 5. c. Uses over the 2015-2020 period
 
-When use has been forbidden without any end date, we exclude it
+When use has been forbidden without any end date, we exclude it.
+
+(Allowed substance should have fin_usage = 2099-12-31 and not NA - see previous code)
 
 ```{r}
 data <- data |>
@@ -454,14 +498,19 @@ ephy_substituts_metam_usage <- data |>
   arrange(active_substance, crop, numero_amm, identifiant_usage)
 
 # Controls
+#Number of substance x product x use as potential substitute
 nrow(ephy_substituts_metam_usage)
+#Number of potential substitutes (SA)
 n_distinct(ephy_substituts_metam_usage$active_substance)
+#Number of culture concerned by metam-sodium and potential substitution
 n_distinct(ephy_substituts_metam_usage$crop)
 
 saveRDS(
   ephy_substituts_metam_usage,
   "ephy_substituts_metam_usage.RDS"
 )
+
+#Elsa's results: 7824, 193, 13
 ```
 
 ## 5. f. One row per substance x crop
@@ -485,7 +534,7 @@ saveRDS(
   "ephy_substituts_metam_crop.RDS"
 )
 
-#628 vs 704 for Elsa
+#705 vs 704 for Elsa
 ```
 
 ## 5. g. One row per substance
@@ -510,5 +559,5 @@ saveRDS(
 #Final Controls
 nrow(ephy_substituts_metam)
 n_distinct(ephy_substituts_metam$active_substance)
-#171
+#193
 ```
