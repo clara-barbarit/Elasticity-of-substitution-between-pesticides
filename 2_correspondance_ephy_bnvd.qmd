@@ -164,5 +164,5 @@ substituts <- bind_rows(substituts, no_cores)
 ```
 
 ```{r}
-write.csv(substituts, "correspondance_ephy_bnvd")
+write.csv(substituts, "Outputs/correspondance_ephy_bnvd.csv")
 ```

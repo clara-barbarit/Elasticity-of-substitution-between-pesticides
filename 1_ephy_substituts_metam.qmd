@@ -297,7 +297,7 @@ ephy_substance_usage <- ephy_substance_usage |>
 ```
 
 ```{r}
-saveRDS(ephy_substance_usage, "ephy_substance_usage.rds")
+saveRDS(ephy_substance_usage, "Outputs/ephy_substance_usage.rds")
 ```
 
 ## 3. c. Controls
@@ -360,7 +360,7 @@ ephy_substance_crop <- ephy_substance_usage |>
 ```
 
 ```{r}
-saveRDS(ephy_substance_crop, "ephy_substance_crop.rds")
+saveRDS(ephy_substance_crop, "Outputs/ephy_substance_crop.rds")
 ```
 
 ## 4. b. Controls
@@ -509,7 +509,7 @@ n_distinct(ephy_substituts_metam_usage$crop)
 
 saveRDS(
   ephy_substituts_metam_usage,
-  "ephy_substituts_metam_usage.RDS"
+  "Outputs/ephy_substituts_metam_usage.RDS"
 )
 
 #Elsa's results: 7824, 193, 13
@@ -533,7 +533,7 @@ nrow(ephy_substituts_metam_crop)
 
 saveRDS(
   ephy_substituts_metam_crop,
-  "ephy_substituts_metam_crop.RDS"
+  "Outputs/ephy_substituts_metam_crop.RDS"
 )
 
 #705 vs 704 for Elsa
@@ -555,7 +555,7 @@ ephy_substituts_metam <- ephy_substituts_metam_usage |>
 
 saveRDS(
   ephy_substituts_metam,
-  "ephy_substituts_metam.RDS"
+  "Outputs/ephy_substituts_metam.RDS"
 )
 
 #Final Controls
