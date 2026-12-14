@@ -21,6 +21,8 @@ Source : E-Phy (ANSES) - active substances x cultures
 
 -   ephy_substituts_metam_usage: one row per substance x product x use
 
+-   ephy_substituts_metam_crop: one row per substance x crop
+
 -   ephy_substituts_metam: one row per substance
 
 **Main variables**
