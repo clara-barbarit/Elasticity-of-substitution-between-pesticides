@@ -1,0 +1,168 @@
+---
+title: "Matching E-Phy and BNV-D active substances"
+format: html
+editor: 
+  markdown: 
+    wrap: 72
+---
+
+We identified 193 active substances in E-Phy as potential substitutes
+for Metam-Sodium. The next step is to identify their corresponding
+entries in BNV-D to enable the two datasets to be merged.
+
+**Output: `substituts.csv`**: E-Phy x BNV-D matches
+
+# **1. Matching using the** substances_identification **dataset** 
+
+Source: “substances_identification.csv”, available on
+[data.gouv](https://www.data.gouv.fr/datasets/base-de-connaissances-sur-les-produits-phytopharmaceutiques-a-partir-de-sources-ouvertes-c3po-3).
+
+This dataset provides correspondences between active substances
+identified across different data sources, including E-Phy and BNV-D.
+
+Each row corresponds to one BNV-D active substance, which can be
+associated with several labelled E-Phy active substances
+(`libelle_ephy`), separated by "\|". Each E-Phy label may itself have
+several variants (`variants_ephy`), also separated by "\|".
+
+The objective is to obtain one row per BNV-D x E-Phy combination,
+including all E-Phy variants.
+
+## 1. a. First commands: preparing the dataset
+
+```{r}
+library(readr)
+library(dplyr)
+library(tidyverse)
+library(ggplot2)
+library(knitr)
+library(stringr)
+library(purrr)
+library(haven)
+library(readxl)
+library(writexl)
+```
+
+```{r}
+df <- read.csv("substances_identification.csv", sep=";")
+```
+
+```{r}
+df <- df |>
+  select(-libelle_agritox, -cas_agritox, -nom_iupac_agritox, -ec_agritox, -index_atp, -libelle_atp, -cas_atp, -ec_atp, -index_eupdb, -libelle_eupdb, -cas_eupdb, -code_parametre_sandre, -libelle_parametre_sandre, -cas_parametre_sandre)
+```
+
+We aim to extract a subsample of `substances_identification.csv`
+containing only the active substances included in our main dataset.
+
+```{r}
+sub_bnvd <- distinct(bnvd, substance) |>
+  mutate("libelle_bnvd" = substance) |>
+  select(-substance)
+
+nom <- inner_join(sub_bnvd, df, by = "libelle_bnvd")
+```
+
+## 1. b. One row per `libelle_ephy`
+
+Reminder: Each row corresponds to one BNV-D active substance, which can
+be associated with several labelled E-Phy active substances
+(`libelle_ephy`), separated by "\|".
+
+```{r}
+nom_ephy <- nom |>
+  mutate(
+    libelle_ephy = str_replace_all(libelle_ephy, fixed(" | "), "|"),
+    ephy_list = strsplit(libelle_ephy, "\\|")) |>
+  #It creates one raw per s.a.
+  unnest_longer(ephy_list, indices_to = "ephy_rank") |>
+  mutate (ephy = str_trim(ephy_list)) |>
+  select(-ephy_list, -libelle_ephy)
+```
+
+## 1. c. One row per `variants_ephy`
+
+Reminder: Each E-Phy label may itself have several variants
+(`variants_ephy`), also separated by "\|".
+
+```{r}
+nom_variant <- nom |>
+  mutate(
+    libelle_ephy_var = str_replace_all(variants_ephy, fixed(" | "), "|"),
+    ephy_var_list = strsplit(variants_ephy, "\\|")) |>
+  #It creates one raw per s.a.
+  unnest_longer(ephy_var_list, indices_to = "ephy_var_rank") |>
+  mutate (ephy = str_trim(ephy_var_list)) |>
+  select(-ephy_var_list, -variants_ephy)
+```
+
+## 1. d. Final dataset: one row per BNV-D x E-Phy match
+
+```{r}
+match <- bind_rows(nom_variant, nom_ephy) |>
+  select(libelle_bnvd, ephy)
+```
+
+## 1. e. Use the previous dataset to match our potential metam-sodium substitutes from E-Phy with their BNV-D matche(s). 
+
+```{r}
+ephy_sub <- ephy_sub |>
+  mutate("ephy" = active_substance) |>
+  select(-active_substance)
+```
+
+```{r}
+substituts <- inner_join(ephy_sub, match, by = "ephy")
+```
+
+```{r}
+substituts |> distinct(ephy) |> nrow()
+```
+
+Of the 193 potential Metam-Sodium substitutes identified, 165 were
+matched to corresponding BNV-D active substances.
+
+# **2. Manual matching of remaining substances**
+
+We then manually match the remaining 28 labelled E-Phy active
+substances.
+
+```{r}
+no_cores <- anti_join(ephy_sub, substituts, by = "ephy")
+
+write_xlsx(no_cores, "no_cores.xlsx")
+```
+
+The matches were established based on:
+
+-   Translations
+
+-   Former names
+
+-   Missing values
+
+-   Unspecified strains or the same active molecule appearing in a
+    different form.
+
+Matches falling into the last category were considered approximate. As a
+precaution, these matches will be excluded from our analysis.
+
+No corresponding BNV-D active substance could be identified for 7 of the
+193 potential substitutes.
+
+```{r}
+no_cores <- read_xlsx("no_cores.xlsx")
+```
+
+# 3. Output : E-Phy x BNV-D matches 
+
+```{r}
+substituts <- substituts |> mutate(technique = "auto", mécanisme = "bdd substances_identification", qualité = "exact", "bnvd" = libelle_bnvd) |>
+  select(-libelle_bnvd)
+
+substituts <- bind_rows(substituts, no_cores)
+```
+
+```{r}
+write.csv(substituts, "correspondance_ephy_bnvd")
+```
